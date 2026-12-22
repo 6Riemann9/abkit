@@ -212,6 +212,10 @@ add_custom_command(
     VERBATIM
 )
 
+# The .cpp compiles in WebKitShared, the header's user in WebKitNetworkProcess:
+# listing it as a header makes every subtarget wait for it.
+list(APPEND WebKit_HEADERS ${WebKit_DERIVED_SOURCES_DIR}/WebKitDirectoryInputStreamData.h)
+
 set(WPE_API_HEADER_TEMPLATES
     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitApplicationInfo.h.in
     ${WEBKIT_DIR}/UIProcess/API/glib/WebKitApplicationManifest.h.in
