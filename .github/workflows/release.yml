@@ -16,16 +16,15 @@ name: Release
 # release uses, both through rcodesign on Linux; a tag's build fails without
 # them, one by hand signs ad hoc.
 #
-# Runners: linux-x64 and linux-musl-x64 (built in containers) and the four
-# cross-compiled targets (both Windows targets, both Macs:
-# WebKitBuild/darwin/build-engine.sh) build on our cluster, in `vmon-large`
-# microVMs (8 vCPU, 16 GiB). Its nodes admit guests at twice their memory, so
-# WebKit builds using a `vmon-xlarge` guest's 32 GiB stall until the node ends
-# them. The arm64 Linux targets build on GitHub's arm64 runners (4 vCPU,
-# 16 GB), hence their longer slices. A cross-compiled engine is smoke-tested
-# on its own system afterwards (smoke-elsewhere), on GitHub's Windows and
-# macOS runners (darwin-x64 under Rosetta). `version` and `publish` take a
-# `vmon-small` microVM.
+# Runners: Namespace, 16 vCPU and 32 GiB for every build. linux-x64 and
+# linux-musl-x64 (built in containers) and the four cross-compiled targets
+# (both Windows targets, both Macs: WebKitBuild/darwin/build-engine.sh) build
+# on `linux-xlarge`, whose image (WebKitBuild/runner.Dockerfile) holds the
+# cross toolchains; the arm64 Linux targets on `linux-arm-xlarge`. A
+# cross-compiled engine is smoke-tested on its own system afterwards
+# (smoke-elsewhere): both Macs on `macos-small` (darwin-x64 under Rosetta),
+# Windows on GitHub's runners, which have Server 2025 and arm64. `version` and
+# `publish` take `linux-small`. Namespace ends a job after five hours.
 #
 # Compiles go through ccache. A build stops after BUILD_MINUTES
 # (WebKitBuild/ninja.sh), its cache is saved, and the next step resumes it, so
@@ -33,7 +32,7 @@ name: Release
 # re-run it (`gh run rerun --failed`) and it resumes from the last slice. The
 # cache is also saved when a build fails or times out. A tag's run restores
 # only caches saved on that tag or on main: run this by hand on main before
-# tagging, or the release builds cold (about two hours, more on arm64).
+# tagging, or the release builds cold (about two hours).
 on:
    push:
       tags: ["v*"]
@@ -57,7 +56,7 @@ defaults:
 
 jobs:
    version:
-      runs-on: vmon-small
+      runs-on: namespace-profile-linux-small
       outputs:
          version: ${{ steps.version.outputs.version }}
          publish: ${{ steps.version.outputs.publish }}
@@ -86,14 +85,14 @@ jobs:
               TARGETS: ${{ inputs.targets }}
            run: |
               all='[
-                 {"target": "darwin-arm64", "os": "vmon-large", "script": "darwin", "platform": "macos", "arch": "arm64", "test": "macos-26"},
-                 {"target": "darwin-x64", "os": "vmon-large", "script": "darwin", "platform": "macos", "arch": "x86_64", "test": "macos-26"},
-                 {"target": "linux-x64", "os": "vmon-large", "script": "linux", "platform": "linux", "arch": "x86_64"},
-                 {"target": "linux-arm64", "os": "ubuntu-24.04-arm", "slice": 90, "script": "linux", "platform": "linux", "arch": "arm64"},
-                 {"target": "linux-musl-x64", "os": "vmon-large", "script": "linux", "platform": "linux-musl", "arch": "x86_64"},
-                 {"target": "linux-musl-arm64", "os": "ubuntu-24.04-arm", "slice": 90, "script": "linux", "platform": "linux-musl", "arch": "arm64"},
-                 {"target": "windows-x64", "os": "vmon-large", "script": "win", "platform": "windows", "arch": "x86_64", "test": "windows-2025"},
-                 {"target": "windows-arm64", "os": "vmon-large", "script": "win", "platform": "windows", "arch": "arm64", "test": "windows-11-arm"}
+                 {"target": "darwin-arm64", "os": "namespace-profile-linux-xlarge", "script": "darwin", "platform": "macos", "arch": "arm64", "test": "namespace-profile-macos-small"},
+                 {"target": "darwin-x64", "os": "namespace-profile-linux-xlarge", "script": "darwin", "platform": "macos", "arch": "x86_64", "test": "namespace-profile-macos-small"},
+                 {"target": "linux-x64", "os": "namespace-profile-linux-xlarge", "script": "linux", "platform": "linux", "arch": "x86_64"},
+                 {"target": "linux-arm64", "os": "namespace-profile-linux-arm-xlarge", "script": "linux", "platform": "linux", "arch": "arm64"},
+                 {"target": "linux-musl-x64", "os": "namespace-profile-linux-xlarge", "script": "linux", "platform": "linux-musl", "arch": "x86_64"},
+                 {"target": "linux-musl-arm64", "os": "namespace-profile-linux-arm-xlarge", "script": "linux", "platform": "linux-musl", "arch": "arm64"},
+                 {"target": "windows-x64", "os": "namespace-profile-linux-xlarge", "script": "win", "platform": "windows", "arch": "x86_64", "test": "windows-2025"},
+                 {"target": "windows-arm64", "os": "namespace-profile-linux-xlarge", "script": "win", "platform": "windows", "arch": "arm64", "test": "windows-11-arm"}
               ]'
               if [[ $GITHUB_REF == refs/tags/v* || -z $TARGETS ]]; then
                  build=$(jq -c . <<<"$all")
@@ -111,8 +110,11 @@ jobs:
          fail-fast: false
          matrix: ${{ fromJSON(needs.version.outputs.build) }}
       runs-on: ${{ matrix.os }}
-      timeout-minutes: 360
+      timeout-minutes: 300
       env:
+         # The containers build with --network host, on the runner's own
+         # Docker rather than Namespace's remote builders.
+         BUILDX_BUILDER: default
          CCACHE_DIR: ${{ github.workspace }}/.ccache
          CCACHE_MAXSIZE: 1500M
          ARCHIVE: abkit-${{ needs.version.outputs.version }}-${{ matrix.target }}
@@ -162,9 +164,9 @@ jobs:
          # Exit 3: BUILD_MINUTES ran out (`done=false`), and the next slice resumes.
          - name: Build
            id: build1
-           timeout-minutes: 330
+           timeout-minutes: 270
            env:
-              BUILD_MINUTES: ${{ matrix.slice || 50 }}
+              BUILD_MINUTES: 50
               MACOS_SIGN_P12_PASSWORD: ${{ matrix.script == 'darwin' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
            run: |
               status=0
@@ -181,9 +183,9 @@ jobs:
          - name: Build (continued)
            id: build2
            if: steps.build1.outputs.done == 'false'
-           timeout-minutes: 120
+           timeout-minutes: 80
            env:
-              BUILD_MINUTES: ${{ matrix.slice || 50 }}
+              BUILD_MINUTES: 50
               MACOS_SIGN_P12_PASSWORD: ${{ matrix.script == 'darwin' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
            run: |
               status=0
@@ -199,7 +201,7 @@ jobs:
 
          - name: Build (to the end)
            if: steps.build2.outputs.done == 'false'
-           timeout-minutes: 150
+           timeout-minutes: 120
            env:
               MACOS_SIGN_P12_PASSWORD: ${{ matrix.script == 'darwin' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
            run: WebKitBuild/"$SCRIPT"/build-engine.sh "$TARGET" "$PWD/dist/abkit"
@@ -288,7 +290,7 @@ jobs:
    publish:
       needs: [version, build, smoke-elsewhere]
       if: needs.version.outputs.publish == 'true'
-      runs-on: vmon-small
+      runs-on: namespace-profile-linux-small
       permissions:
          contents: read
          id-token: write
